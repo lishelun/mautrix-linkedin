@@ -41,6 +41,7 @@ func (l *LinkedInConnector) Init(bridge *bridgev2.Bridge) {
 }
 
 func (l *LinkedInConnector) Start(ctx context.Context) error {
+	l.registerProvisioningRoutes()
 	return l.fixLegacyMigratedTimestamps(ctx)
 }
 
