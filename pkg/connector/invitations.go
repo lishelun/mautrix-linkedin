@@ -45,6 +45,8 @@ func (lc *LinkedInConnector) registerProvisioningRoutes() {
 	mc.Provisioning.Router.HandleFunc("POST /v3/invitations/{id}/withdraw", lc.PostWithdrawInvitation)
 	mc.Provisioning.Router.HandleFunc("GET /v3/connections", lc.GetConnections)
 	mc.Provisioning.Router.HandleFunc("GET /v3/resolve_public_id/{publicID}", lc.GetResolvePublicID)
+	mc.Provisioning.Router.HandleFunc("GET /v3/resolve_company/{slug}", lc.GetResolveCompany)
+	mc.Provisioning.Router.HandleFunc("POST /v3/company_message/{mailboxID}", lc.PostCompanyMessage)
 	mc.Provisioning.Router.HandleFunc("POST /v3/create_post", lc.PostCreatePost)
 	mc.Provisioning.Router.HandleFunc("POST /v3/_probe/media_upload", lc.PostProbeMediaUpload)
 }
@@ -233,6 +235,64 @@ func (lc *LinkedInConnector) GetConnections(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeRawJSON(w, raw)
+}
+
+// PostCompanyMessage opens a conversation with a company page. The first
+// message needs the page mailbox and a conversation topic; later replies go
+// through the normal conversation path.
+func (lc *LinkedInConnector) PostCompanyMessage(w http.ResponseWriter, r *http.Request) {
+	client := lc.linkedInClientForRequest(w, r)
+	if client == nil {
+		return
+	}
+	var req struct {
+		Text  string `json:"text"`
+		Topic int    `json:"topic"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		mautrix.MBadJSON.WithMessage("Invalid request body").Write(w)
+		return
+	}
+	resp, err := client.client.SendCompanyMessage(r.Context(), r.PathValue("mailboxID"), req.Topic, req.Text)
+	if err != nil {
+		mautrix.MUnknown.WithMessage("Failed to message company: %v", err).Write(w)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"ok":              true,
+		"message_id":      resp.Data.MessageID(),
+		"conversation_id": resp.Data.ConversationURN.ID(),
+	})
+}
+
+// GetResolveCompany maps a /company/<slug> page to a company entity urn.
+func (lc *LinkedInConnector) GetResolveCompany(w http.ResponseWriter, r *http.Request) {
+	client := lc.linkedInClientForRequest(w, r)
+	if client == nil {
+		return
+	}
+	slug := r.PathValue("slug")
+	urn, mailboxID, err := client.client.ResolveCompany(r.Context(), slug)
+	if err != nil {
+		mautrix.MUnknown.WithMessage("Failed to resolve company %s: %v", slug, err).Write(w)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"slug":            slug,
+		"urn":             urn.String(),
+		"id":              urn.ID(),
+		"page_mailbox_id": mailboxID,
+		"page_mailbox_urn": func() string {
+			if mailboxID == "" {
+				return ""
+			}
+			return "urn:li:fsd_pageMailbox:" + mailboxID
+		}(),
+	})
 }
 
 // GetResolvePublicID maps a /in/<slug> public identifier to a member id, so an

@@ -18,11 +18,14 @@ package linkedingo
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"regexp"
+
+	"github.com/rs/zerolog"
 )
 
 // profileURNPattern matches the member identifier used inside
@@ -31,6 +34,97 @@ import (
 var profileURNPattern = regexp.MustCompile(`ACoAA[A-Za-z0-9_-]{5,}`)
 
 var vanityNamePattern = regexp.MustCompile(`/in/([^/?#]+)`)
+var companySlugPattern = regexp.MustCompile(`/company/([^/?#]+)`)
+var pageMailboxPattern = regexp.MustCompile(`urn:li:fsd_pageMailbox:(\d+)`)
+
+// ParseCompanySlug extracts the slug from a /company/<slug> URL, or accepts a
+// bare slug. Company pages are a different entity from member profiles.
+func ParseCompanySlug(input string) string {
+	if match := companySlugPattern.FindStringSubmatch(input); len(match) == 2 {
+		return match[1]
+	}
+	return input
+}
+
+// ResolveCompanySlug maps a /company/<slug> page to its company entity URN.
+func (c *Client) ResolveCompanySlug(ctx context.Context, input string) (URN, error) {
+	urn, _, err := c.ResolveCompany(ctx, input)
+	return urn, err
+}
+
+// ResolveCompany maps a /company/<slug> page to its company urn, also returning
+// the page mailbox id when LinkedIn exposes one (needed to open a conversation
+// with the company).
+func (c *Client) ResolveCompany(ctx context.Context, input string) (URN, string, error) {
+	if c == nil {
+		return URN{}, "", ErrClientIsNil
+	}
+	slug := ParseCompanySlug(input)
+	if slug == "" {
+		return URN{}, "", fmt.Errorf("company slug is empty")
+	}
+
+	httpResp, err := c.newAuthedRequest(http.MethodGet, "https://www.linkedin.com/voyager/api/organization/companies").
+		WithQueryParam("q", "universalName").
+		WithQueryParam("universalName", slug).
+		WithCSRF().
+		WithXLIHeaders().
+		DoRaw(ctx)
+	if err != nil {
+		return URN{}, "", err
+	}
+	defer httpResp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(httpResp.Body, 2<<20))
+
+	var parsed struct {
+		Elements []struct {
+			EntityURN string `json:"entityUrn"`
+			URN       string `json:"urn"`
+			Name      string `json:"name"`
+		} `json:"elements"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return URN{}, "", err
+	}
+	zerolog.Ctx(ctx).Debug().
+		Str("company_raw", string(body)).
+		Msg("Company lookup response")
+
+	var companyURN URN
+	for _, el := range parsed.Elements {
+		for _, candidate := range []string{el.EntityURN, el.URN} {
+			if u := NewURN(candidate); u.ID() != "" {
+				companyURN = u
+				break
+			}
+		}
+		if companyURN.ID() != "" {
+			break
+		}
+	}
+	if companyURN.ID() == "" {
+		return URN{}, "", fmt.Errorf("no company found for %q", slug)
+	}
+
+	// The page mailbox id appears in the company response when the page has
+	// messaging enabled; otherwise fall back to scraping the page HTML.
+	mailboxID := ""
+	if match := pageMailboxPattern.FindStringSubmatch(string(body)); len(match) == 2 {
+		mailboxID = match[1]
+	}
+	if mailboxID == "" {
+		pageURL := "https://www.linkedin.com/company/" + url.PathEscape(slug) + "/"
+		pageResp, pageErr := c.newAuthedRequest(http.MethodGet, pageURL).WithCSRF().WithXLIHeaders().DoRaw(ctx)
+		if pageErr == nil {
+			defer pageResp.Body.Close()
+			pageBody, _ := io.ReadAll(io.LimitReader(pageResp.Body, 4<<20))
+			if match := pageMailboxPattern.FindStringSubmatch(string(pageBody)); len(match) == 2 {
+				mailboxID = match[1]
+			}
+		}
+	}
+	return companyURN, mailboxID, nil
+}
 
 // ParsePublicID extracts the public identifier from a profile URL or accepts a
 // bare identifier. Both "https://www.linkedin.com/in/foo/" and "foo" yield
