@@ -35,7 +35,10 @@ const LinkedInCookieJSESSIONID = "JSESSIONID"
 
 const (
 	contentTypeJSON                   = "application/json"
-	contentTypeJSONPlaintextUTF8      = "application/json; charset=UTF-8"
+	// LinkedIn's web client posts JSON bodies as text/plain to avoid a CORS
+	// preflight. The server parses them identically, but matching the browser
+	// keeps us off any content-type based handling differences.
+	contentTypeJSONPlaintextUTF8      = "text/plain; charset=UTF-8"
 	contentTypeJSONLinkedInNormalized = "application/vnd.linkedin.normalized+json+2.1"
 	contentTypeGraphQL                = "application/graphql"
 	contentTypeTextEventStream        = "text/event-stream"

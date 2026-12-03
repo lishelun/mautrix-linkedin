@@ -18,6 +18,7 @@ package connector
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -135,6 +136,20 @@ func (l *LinkedInClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.
 			}
 
 			switch msg.Content.MsgType {
+			// Photos are sent through the file render shape plus a client-side
+			// blob url; without the url LinkedIn stores the message as
+			// UnavailableContent (visible on the web, but never returned by the
+			// API). Verified against a browser capture.
+			case event.MsgImage:
+				renderContent = append(renderContent, linkedingo.SendRenderContent{
+					File: &linkedingo.SendFile{
+						AssetURN:  urn,
+						Name:      filename,
+						MediaType: msg.Content.Info.MimeType,
+						ByteSize:  msg.Content.Info.Size,
+						URL:       "blob:https://www.linkedin.com/" + uuid.NewString(),
+					},
+				})
 			//handle video attachment
 			case event.MsgVideo:
 				id := uuid.New()
@@ -166,6 +181,7 @@ func (l *LinkedInClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.
 				renderContent = append(renderContent, linkedingo.SendRenderContent{
 					Video: &linkedingo.SendVideo{
 						Media:              urn,
+						Name:               filename,
 						Thumbnail:          thumbnails,
 						TrackingID:         urn,
 						ProgressiveStreams: progressiveStreamsContent,
@@ -222,6 +238,26 @@ func (l *LinkedInClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.
 	var conversationState linkedingo.ConversationState
 	if msg.Portal.MessageRequest || needsAccept(msg.Portal) {
 		conversationState = linkedingo.ConversationStateAccepted
+	}
+	// LinkedIn processes a newly uploaded photo (thumbnails, renditions)
+	// asynchronously. A createMessage that references it too early is stored as
+	// UnavailableContent: the recipient sees the image but the API never returns
+	// it. A browser capture showed ~5s between upload and send, so give photos a
+	// head start. Plain files need no processing and skip this.
+	if msg.Content.MsgType == event.MsgImage {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(4 * time.Second):
+		}
+	}
+	if msg.Content.MsgType.IsMedia() && len(renderContent) > 0 {
+		if dumped, err := json.Marshal(renderContent); err == nil {
+			zerolog.Ctx(ctx).Debug().
+				Str("msgtype", string(msg.Content.MsgType)).
+				Str("render_content", string(dumped)).
+				Msg("Outgoing media renderContent")
+		}
 	}
 	resp, err := l.client.SendMessage(ctx, conversationURN, matrixfmt.Parse(ctx, l.matrixParser, msg.Content), renderContent, transactionID, conversationState)
 	if err != nil {

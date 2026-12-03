@@ -19,6 +19,7 @@ package linkedingo
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"mime"
@@ -28,6 +29,7 @@ import (
 
 	"maunium.net/go/mautrix/event"
 
+	"github.com/rs/zerolog"
 	"go.mau.fi/util/jsontime"
 )
 
@@ -206,6 +208,16 @@ type ActionResponse struct {
 type MediaUploadMetadata struct {
 	URN             URN    `json:"urn,omitempty"`
 	SingleUploadURL string `json:"singleUploadUrl,omitempty"`
+	// PollingURL is present for assets LinkedIn processes asynchronously
+	// (videos, and in practice photos too). When set, the asset is not usable
+	// until its status reports completion.
+	PollingURL string `json:"pollingUrl,omitempty"`
+	// The fields below are returned for videos. SingleUploadHeaders in particular
+	// carries headers the PUT is expected to replay; omitting them produces a
+	// 201 that never becomes a usable asset.
+	MediaArtifactURN    string          `json:"mediaArtifactUrn,omitempty"`
+	Recipes             []string        `json:"recipes,omitempty"`
+	SingleUploadHeaders json.RawMessage `json:"singleUploadHeaders,omitempty"`
 }
 
 func (c *Client) UploadMedia(ctx context.Context, mediaUploadType MediaUploadType, filename, contentType string, size int, r io.Reader) (URN, error) {
@@ -226,15 +238,56 @@ func (c *Client) UploadMedia(ctx context.Context, mediaUploadType MediaUploadTyp
 		return URN{}, err
 	}
 
-	_, err = c.newAuthedRequest(http.MethodPut, uploadMetadata.Data.Value.SingleUploadURL).
+	zerolog.Ctx(ctx).Debug().
+		Str("media_upload_type", string(mediaUploadType)).
+		Interface("metadata", uploadMetadata.Data.Value).
+		Msg("Media upload metadata received")
+
+	putReq := c.newAuthedRequest(http.MethodPut, uploadMetadata.Data.Value.SingleUploadURL).
 		WithCSRF().
 		WithoutSessionCheck().
 		WithHeader("content-length", strconv.Itoa(size)).
 		WithContentType(contentType).
-		WithBody(r).
-		Do(ctx, nil)
+		WithBody(r)
+	// Replay the headers LinkedIn asked for. Without them the PUT still returns
+	// 201 but the asset is never registered as a video, so transcoding never
+	// starts and the message lands as UnavailableContent.
+	if len(uploadMetadata.Data.Value.SingleUploadHeaders) > 0 {
+		var extra map[string]string
+		if jsonErr := json.Unmarshal(uploadMetadata.Data.Value.SingleUploadHeaders, &extra); jsonErr == nil {
+			for key, value := range extra {
+				putReq = putReq.WithHeader(key, value)
+			}
+			zerolog.Ctx(ctx).Debug().
+				Interface("extra_headers", extra).
+				Str("content_type", contentType).
+				Int("size", size).
+				Msg("Applying singleUploadHeaders to the PUT")
+		} else {
+			zerolog.Ctx(ctx).Warn().Err(jsonErr).
+				Str("raw", string(uploadMetadata.Data.Value.SingleUploadHeaders)).
+				Msg("singleUploadHeaders is not a flat string map")
+		}
+	}
+	putResp, err := putReq.Do(ctx, nil)
 	if err != nil {
 		return URN{}, err
+	}
+	zerolog.Ctx(ctx).Debug().
+		Int("put_status", putResp.StatusCode).
+		Str("media_upload_type", string(mediaUploadType)).
+		Msg("Upload PUT finished")
+
+	// Note: no waiting here. LinkedIn accepts the message as soon as the upload
+	// completes and transcodes in the background — a browser sends the video a
+	// couple of seconds after the PUT and the recipient can already see it.
+	// Blocking on the pollingUrl only stalls delivery and, past the timeout,
+	// drops the message entirely.
+	if pollingURL := uploadMetadata.Data.Value.PollingURL; pollingURL != "" {
+		zerolog.Ctx(ctx).Debug().
+			Str("media_upload_type", string(mediaUploadType)).
+			Str("polling_url", pollingURL).
+			Msg("Upload is processed in the background; sending without waiting")
 	}
 	return uploadMetadata.Data.Value.URN, nil
 }

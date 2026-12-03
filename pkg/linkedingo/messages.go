@@ -20,6 +20,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"time"
 
@@ -80,10 +81,15 @@ type SendFile struct {
 	ByteSize  int    `json:"byteSize,omitempty"`
 	MediaType string `json:"mediaType,omitempty"`
 	Name      string `json:"name,omitempty"`
+	// URL is a client-generated blob URL. Photos require it to render; plain
+	// files are accepted without it, but LinkedIn marks a photo sent without a
+	// url as UnavailableContent.
+	URL string `json:"url,omitempty"`
 }
 
 type SendVideo struct {
 	Media              URN                      `json:"media,omitempty"`
+	Name               string                   `json:"name,omitempty"`
 	Thumbnail          SendThumbnail            `json:"thumbnail,omitempty"`
 	TrackingID         URN                      `json:"trackingId,omitempty"`
 	ProgressiveStreams []SendProgressiveStreams `json:"progressiveStreams,omitempty"`
@@ -242,6 +248,16 @@ func (c *Client) SendMessage(ctx context.Context, conversationURN URN, body Send
 	return &messageSentResponse, nil
 }
 
+// newChatPlaceholderText returns the text of the first message sent when a new
+// chat is created. Upstream hardcodes "New chat"; MAUTRIX_LINKEDIN_DM_TEXT lets
+// an operator deliver a real message in the single request that opens the DM.
+func newChatPlaceholderText() string {
+	if text := os.Getenv("MAUTRIX_LINKEDIN_DM_TEXT"); text != "" {
+		return text
+	}
+	return "New chat"
+}
+
 func (c *Client) NewChat(ctx context.Context, title string, participants []URN) (*MessageSentResponse, error) {
 	if c == nil {
 		return nil, ErrClientIsNil
@@ -250,7 +266,7 @@ func (c *Client) NewChat(ctx context.Context, title string, participants []URN) 
 	payload := sendMessagePayload{
 		Message: SendMessage{
 			Body: SendMessageBody{
-				Text: "New chat",
+				Text: newChatPlaceholderText(),
 			},
 			OriginToken: transactionID,
 		},
