@@ -394,7 +394,7 @@ func (a *authedRequest) Do(ctx context.Context, out any) (*http.Response, error)
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		respErr := &ResponseError{StatusCode: resp.StatusCode}
-		if resp.StatusCode >= 400 && resp.StatusCode < 500 {
+		if resp.StatusCode >= 400 {
 			respErr.readBody(resp.Body)
 		}
 		return resp, respErr

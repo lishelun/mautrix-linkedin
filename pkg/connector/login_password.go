@@ -233,7 +233,14 @@ func (p *PasswordLogin) finishCheckpoint(ctx context.Context, session *linkeding
 func (p *PasswordLogin) newLoginClient() *linkedingo.PasswordLoginClient {
 	httpClient := &http.Client{Transport: p.clientHTTP}
 	if p.clientHTTP == nil {
-		httpClient = p.main.Bridge.GetHTTPClientSettings().Compile()
+		settings := p.main.Bridge.GetHTTPClientSettings()
+		// The default settings leave HTTPProxy nil, which means no proxy at all
+		// (ProxyFromEnvironment is never called). Honour HTTPS_PROXY here so the
+		// login requests use the same egress as the operator configured.
+		if settings.HTTPProxy == nil {
+			settings.HTTPProxy = http.ProxyFromEnvironment
+		}
+		httpClient = settings.Compile()
 	}
 	client := linkedingo.NewPasswordLoginClient(httpClient)
 	client.LogRedactedLoginResponses = p.main.Config.LogRedactedLoginResponses
