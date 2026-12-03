@@ -177,6 +177,17 @@ func (c *CookieLogin) SubmitCookies(ctx context.Context, cookies map[string]stri
 		}
 	}
 
+	// A bare li_at carries identity but no session: JSESSIONID (the CSRF source)
+	// and the browser-identity cookies only arrive on a page request. Warm the
+	// session up so the operator can supply just li_at, like hosted providers do.
+	warmup := linkedingo.NewClient(ctx, linkedingo.NewURN(""), jar, pageInstance, xLiTrack, "", linkedingo.Handlers{})
+	warmup.SetBrowserHeaders(headers)
+	if !warmup.HasSessionCookie() {
+		if warmErr := warmup.WarmUpSession(ctx); warmErr != nil {
+			zerolog.Ctx(ctx).Warn().Err(warmErr).Msg("Session warm-up request failed, continuing with provided cookies")
+		}
+	}
+
 	return c.main.completeLinkedInLogin(ctx, c.user, jar, pageInstance, xLiTrack, headers)
 }
 

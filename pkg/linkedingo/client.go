@@ -30,14 +30,18 @@ import (
 )
 
 const BrowserName = "Chrome"
-const ChromeVersion = "141"
-const UserAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + ChromeVersion + ".0.0.0 Safari/537.36"
+const ChromeVersion = "157"
+const ChromeFullVersion = "157.0.8103.80"
+const UserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + ChromeFullVersion + " Safari/537.36"
 const SecCHUserAgent = `"Chromium";v="` + ChromeVersion + `", "Google Chrome";v="` + ChromeVersion + `", "Not-A.Brand";v="99"`
-const OSName = "Linux"
+const OSName = "macOS"
 const SecCHPlatform = `"` + OSName + `"`
 const SecCHMobile = "?0"
 const SecCHPrefersColorScheme = "light"
-const ServiceVersion = "1.13.40953"
+// ServiceVersion is reported in the x-li-track header. It gates server-side
+// feature flags, so keep it aligned with the web client build captured from a
+// real browser (1.13.48772 at the time of writing).
+const ServiceVersion = "1.13.48772"
 const defaultXLiTrack = `{"clientVersion":"` + ServiceVersion + `","mpVersion":"` + ServiceVersion + `","osName":"web","deviceFormFactor":"DESKTOP","mpName":"voyager-web","displayDensity":2,"displayWidth":2880,"displayHeight":1800}`
 
 var defaultBrowserHeaders = http.Header{
@@ -76,7 +80,9 @@ func NewClient(ctx context.Context, userEntityURN URN, jar *StringCookieJar, pag
 	}
 	if pageInstance == "" {
 		log.Warn().Msg("pageInstance is empty, using default")
-		pageInstance = "urn:li:page:messaging_thread;5accf988-7540-4d0a-8a28-a0732bf6de20"
+		// Matches the page the web client reports while a conversation is open.
+		// The older "messaging_thread" value is what the retired UI used.
+		pageInstance = "urn:li:page:d_flagship3_messaging_conversation_detail;" + uuid.NewString()
 	}
 
 	trackingData := map[string]any{}
@@ -109,9 +115,7 @@ func NewClient(ctx context.Context, userEntityURN URN, jar *StringCookieJar, pag
 		conversationsSyncToken: conversationsSyncToken,
 	}
 	cli.http = &http.Client{
-		Transport: &http.Transport{
-			Proxy: http.ProxyFromEnvironment,
-		},
+		Transport:     newDefaultTransport(),
 		Jar:           jar,
 		CheckRedirect: cli.checkHTTPRedirect,
 	}
