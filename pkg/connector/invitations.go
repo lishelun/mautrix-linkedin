@@ -44,6 +44,7 @@ func (lc *LinkedInConnector) registerProvisioningRoutes() {
 	mc.Provisioning.Router.HandleFunc("POST /v3/invitations/{id}/reject", lc.PostRejectInvitation)
 	mc.Provisioning.Router.HandleFunc("POST /v3/invitations/{id}/withdraw", lc.PostWithdrawInvitation)
 	mc.Provisioning.Router.HandleFunc("GET /v3/connections", lc.GetConnections)
+	mc.Provisioning.Router.HandleFunc("GET /v3/resolve_public_id/{publicID}", lc.GetResolvePublicID)
 	mc.Provisioning.Router.HandleFunc("POST /v3/create_post", lc.PostCreatePost)
 	mc.Provisioning.Router.HandleFunc("POST /v3/_probe/media_upload", lc.PostProbeMediaUpload)
 }
@@ -232,4 +233,26 @@ func (lc *LinkedInConnector) GetConnections(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeRawJSON(w, raw)
+}
+
+// GetResolvePublicID maps a /in/<slug> public identifier to a member id, so an
+// invitation can be sent from a profile URL instead of a numeric id.
+func (lc *LinkedInConnector) GetResolvePublicID(w http.ResponseWriter, r *http.Request) {
+	client := lc.linkedInClientForRequest(w, r)
+	if client == nil {
+		return
+	}
+	publicID := r.PathValue("publicID")
+	memberID, err := client.client.ResolvePublicID(r.Context(), publicID)
+	if err != nil {
+		mautrix.MUnknown.WithMessage("Failed to resolve %s: %v", publicID, err).Write(w)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"public_id": publicID,
+		"member_id": memberID,
+		"urn":       "urn:li:fsd_profile:" + memberID,
+	})
 }
