@@ -25,6 +25,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -40,6 +41,9 @@ const (
 	PasswordCheckpointSMS   PasswordCheckpointKind = "sms"
 	PasswordCheckpointTOTP  PasswordCheckpointKind = "totp"
 	PasswordCheckpointApp   PasswordCheckpointKind = "app"
+	// PasswordCheckpointRecaptcha is a reCAPTCHA step: the page carries a
+	// captchaUserResponseToken form plus the usual hidden fields.
+	PasswordCheckpointRecaptcha PasswordCheckpointKind = "recaptcha"
 )
 
 type PasswordCheckpoint struct {
@@ -51,12 +55,13 @@ type PasswordCheckpoint struct {
 }
 
 type passwordCheckpointForm struct {
-	kind          PasswordCheckpointKind
-	action        string
-	fields        url.Values
-	pollInterval  time.Duration
-	expiresAt     time.Time
-	tryAnotherWay bool
+	recaptchaSitekey string
+	kind             PasswordCheckpointKind
+	action           string
+	fields           url.Values
+	pollInterval     time.Duration
+	expiresAt        time.Time
+	tryAnotherWay    bool
 }
 
 func (c *PasswordCheckpoint) Kind() PasswordCheckpointKind {
@@ -64,6 +69,22 @@ func (c *PasswordCheckpoint) Kind() PasswordCheckpointKind {
 		return ""
 	}
 	return c.form.kind
+}
+
+// RecaptchaSitekey returns the sitekey parsed from the checkpoint page. It is
+// empty when LinkedIn injects the key client-side, in which case callers fall
+// back to the built-in default.
+func (c *PasswordCheckpoint) RecaptchaSitekey() string {
+	if c.form == nil {
+		return ""
+	}
+	return c.form.recaptchaSitekey
+}
+
+// Path returns the checkpoint page path, which solver services need as the
+// page URL.
+func (c *PasswordCheckpoint) Path() string {
+	return c.path
 }
 
 func (c *PasswordCheckpoint) CanTryAnotherWay() bool {
@@ -79,6 +100,8 @@ func checkpointAttr(node *html.Node, name string) string {
 	return ""
 }
 
+var recaptchaSitekeyPattern = regexp.MustCompile(`6L[a-zA-Z0-9_-]{30,}`)
+
 func parsePasswordCheckpoint(body []byte) *passwordCheckpointForm {
 	root, err := html.Parse(bytes.NewReader(body))
 	if err != nil {
@@ -91,7 +114,7 @@ func parsePasswordCheckpoint(body []byte) *passwordCheckpointForm {
 	walk = func(node *html.Node) {
 		if node.Type == html.ElementNode {
 			id := checkpointAttr(node, "id")
-			if node.Data == "form" && (id == "email-pin-challenge" || id == "two-step-challenge" || id == "in-app-challenge") {
+			if node.Data == "form" && (id == "email-pin-challenge" || id == "two-step-challenge" || id == "in-app-challenge" || id == "captcha-challenge") {
 				form = node
 			} else if node.Data == "form" && id == "two-step-challenge-recovery-code" && checkpointAttr(node, "action") == "/checkpoint/challenge/verifyCode" {
 				// The authenticator page includes a separate recovery-code form.
@@ -112,6 +135,14 @@ func parsePasswordCheckpoint(body []byte) *passwordCheckpointForm {
 		return nil
 	}
 	result := &passwordCheckpointForm{action: checkpointAttr(form, "action"), fields: make(url.Values)}
+	if checkpointAttr(form, "id") == "captcha-challenge" {
+		result.kind = PasswordCheckpointRecaptcha
+		// The sitekey is injected by JS and is not present in the served HTML,
+		// so it cannot be scraped here. Callers supply it (see constants).
+		if m := recaptchaSitekeyPattern.FindSubmatch(body); len(m) == 1 {
+			result.recaptchaSitekey = string(m[0])
+		}
+	}
 	switch checkpointAttr(form, "id") {
 	case "email-pin-challenge":
 		result.kind = PasswordCheckpointEmail
@@ -166,6 +197,15 @@ func parsePasswordCheckpoint(body []byte) *passwordCheckpointForm {
 		}
 	}
 	collect(form)
+	// A reCAPTCHA checkpoint carries neither csrfToken/challengeId nor a pin
+	// input: it submits captchaUserResponseToken together with a different set
+	// of hidden fields, so the code-based validation below does not apply.
+	if result.kind == PasswordCheckpointRecaptcha {
+		if len(result.fields) == 0 {
+			return nil
+		}
+		return result
+	}
 	if result.fields.Get("csrfToken") == "" || result.fields.Get("challengeId") == "" || (result.kind != PasswordCheckpointApp && !hasPIN) {
 		return nil
 	}
@@ -185,6 +225,24 @@ func validCheckpointCode(code string) bool {
 		}
 	}
 	return true
+}
+
+// SolveRecaptcha submits a reCAPTCHA token obtained from a solver service. The
+// checkpoint's hidden fields (displayTime, challengeData, ...) are preserved so
+// the server sees the same challenge it issued.
+func (c *PasswordCheckpoint) SolveRecaptcha(ctx context.Context, token string) (*PasswordLoginSession, error) {
+	if c.form == nil || c.Kind() != PasswordCheckpointRecaptcha {
+		return nil, &PasswordLoginError{Kind: PasswordLoginBadResponse, Stage: "recaptcha"}
+	}
+	if token == "" {
+		return nil, &PasswordLoginError{Kind: PasswordLoginRejected, Stage: "recaptcha_token_missing"}
+	}
+	fields := make(url.Values, len(c.form.fields)+1)
+	for key, values := range c.form.fields {
+		fields[key] = append([]string(nil), values...)
+	}
+	fields.Set("captchaUserResponseToken", token)
+	return c.submitForm(ctx, fields)
 }
 
 func (c *PasswordCheckpoint) SubmitCode(ctx context.Context, code string) (*PasswordLoginSession, error) {

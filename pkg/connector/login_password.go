@@ -285,6 +285,10 @@ func (p *PasswordLogin) handleLoginError(ctx context.Context, err error) (*bridg
 		p.checkpoint = nil
 		if checkpoint := loginErr.Checkpoint(); checkpoint != nil {
 			p.checkpoint = checkpoint
+			zerolog.Ctx(ctx).Info().
+				Str("checkpoint_kind", string(checkpoint.Kind())).
+				Str("sitekey", checkpoint.RecaptchaSitekey()).
+				Msg("Password checkpoint parsed")
 			switch checkpoint.Kind() {
 			case linkedingo.PasswordCheckpointEmail:
 				return passwordCodeStep(checkpoint.Kind(), msgStepEmailCodeInstructions.Message()), nil
@@ -294,6 +298,18 @@ func (p *PasswordLogin) handleLoginError(ctx context.Context, err error) (*bridg
 				return passwordCodeStep(checkpoint.Kind(), msgStepTOTPCodeInstructions.Message()), nil
 			case linkedingo.PasswordCheckpointApp:
 				return p.appMethodStep(), nil
+			case linkedingo.PasswordCheckpointRecaptcha:
+				// Solve the challenge via 2captcha and resubmit. The token has to
+				// be submitted in the same TLS session that received the
+				// challenge, which is why this runs in the password flow rather
+				// than a browser.
+				token, solveErr := solveRecaptchaForLinkedIn(ctx, checkpoint)
+				if solveErr != nil {
+					zerolog.Ctx(ctx).Warn().Err(solveErr).Msg("Failed to solve reCAPTCHA")
+					return p.fallbackStep(msgStepFallbackChallengeInstructions.Message()), nil
+				}
+				session, submitErr := checkpoint.SolveRecaptcha(ctx, token)
+				return p.finishCheckpoint(ctx, session, submitErr)
 			}
 		}
 		return p.fallbackStep(msgStepFallbackChallengeInstructions.Message()), nil
