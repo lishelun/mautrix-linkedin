@@ -57,6 +57,7 @@ Geeksend omni 网关需要「一个进程托管多个 LinkedIn 账号、每人�
 | `pkg/linkedingo/utls_transport.go` | `NewChromeTransportWithProxy(proxyURL *url.URL)` | 固定出口代理的 Chrome 指纹 transport（DialTLSContext 自己发 CONNECT，绕不过去） |
 | `pkg/linkedingo/client.go` | `Client.SetProxyURL(raw string) error` | 按账号切换出口 IP（多账号隔离） |
 | `pkg/linkedingo/client.go` | `Client.SetSelfURN(urn URN)` | cookie 登录是「先建 client 才能问我是谁」，拿到 /me 后回填 mailboxUrn 依赖的字段 |
+| `pkg/linkedingo/captcha.go`（新文件） | `TwoCaptchaSolver` / `NewTwoCaptchaSolver` / `DefaultLinkedInRecaptchaSitekey` | 2captcha **任务版 API** 的公开实现：`connector/recaptcha.go` 里那份是私有的，omni 复用不到；且 LinkedIn 的 sitekey 是 JS 注入的，必须有个稳定兜底常量 |
 
 **合并策略**：三处都是新增，rebase 冲突面只有 `client.go` 的 import 块和文末
 方法插入点；`utls_transport.go` 是纯追加。上游若重构 transport，只需把
