@@ -22,6 +22,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -288,6 +289,46 @@ func (c *Client) NewChat(ctx context.Context, title string, participants []URN) 
 		return nil, err
 	}
 
+	return &messageSentResponse, nil
+}
+
+// NewChatWithText 与 NewChat 相同，但用调用方给的文本作为会话第一条消息。
+//
+// 为什么需要：NewChat 固定发一条占位文本（"New chat" 或 MAUTRIX_LINKEDIN_DM_TEXT），
+// 业务侧建会话时往往已经有真实内容要发 —— 多发一条占位会污染对话，
+// 而「先 NewChat 再 SendMessage」在对方视角就是两条消息。
+func (c *Client) NewChatWithText(ctx context.Context, title string, participants []URN, text string) (*MessageSentResponse, error) {
+	if c == nil {
+		return nil, ErrClientIsNil
+	}
+	if strings.TrimSpace(text) == "" {
+		return c.NewChat(ctx, title, participants)
+	}
+	transactionID := uuid.NewString()
+	payload := sendMessagePayload{
+		Message: SendMessage{
+			Body: SendMessageBody{
+				Text: text,
+			},
+			OriginToken: transactionID,
+		},
+		MailboxURN:        c.userEntityURN.AsFsdProfile(),
+		TrackingID:        random.String(16),
+		HostRecipientURNs: participants,
+		ConversationTitle: title,
+	}
+
+	var messageSentResponse MessageSentResponse
+	_, err := c.newAuthedRequest(http.MethodPost, linkedInVoyagerMessagingDashMessengerMessagesURL).
+		WithJSONPayload(payload).
+		WithQueryParam("action", "createMessage").
+		WithCSRF().
+		WithContentType(contentTypePlaintextUTF8).
+		WithXLIHeaders().
+		Do(ctx, &messageSentResponse)
+	if err != nil {
+		return nil, err
+	}
 	return &messageSentResponse, nil
 }
 
