@@ -20,7 +20,10 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/url"
+	"os"
 	"sync"
 	"sync/atomic"
 
@@ -38,6 +41,7 @@ const OSName = "macOS"
 const SecCHPlatform = `"` + OSName + `"`
 const SecCHMobile = "?0"
 const SecCHPrefersColorScheme = "light"
+
 // ServiceVersion is reported in the x-li-track header. It gates server-side
 // feature flags, so keep it aligned with the web client build captured from a
 // real browser (1.13.48772 at the time of writing).
@@ -136,6 +140,41 @@ func (c *Client) SetBrowserHeaders(headers http.Header) {
 	if headers.Get("User-Agent") != "" {
 		c.browserHeaders = headers.Clone()
 	}
+}
+
+// SetProxyURL routes every request of this client through the given HTTP proxy.
+//
+// Needed by multi-account hosts (Geeksend omni): one process holds many LinkedIn
+// accounts, each bound to its own egress IP. Environment variables can only carry
+// one global proxy, which would put every account on the same exit IP and get
+// them correlated. Empty string keeps the default (environment proxy).
+func (c *Client) SetProxyURL(rawProxy string) error {
+	if rawProxy == "" {
+		return nil
+	}
+	u, err := url.Parse(rawProxy)
+	if err != nil {
+		return fmt.Errorf("invalid proxy url: %w", err)
+	}
+	if u.Scheme == "" || u.Host == "" {
+		return fmt.Errorf("invalid proxy url %q: want scheme://host:port", rawProxy)
+	}
+	if os.Getenv("MAUTRIX_LINKEDIN_UTLS") == "0" {
+		c.http.Transport = &http.Transport{Proxy: http.ProxyURL(u)}
+		return nil
+	}
+	c.http.Transport = NewChromeTransportWithProxy(u)
+	return nil
+}
+
+// SetSelfURN records the logged-in account's entity URN.
+//
+// Needed when the client is built before the identity is known: a cookie-login
+// flow creates the client first and only learns "who am I" from GetCurrentUserProfile.
+// Every messaging endpoint (conversations, send, realtime) signs its requests with
+// mailboxUrn derived from this field, so leaving it empty silently breaks them.
+func (c *Client) SetSelfURN(urn URN) {
+	c.userEntityURN = urn
 }
 
 type Handlers struct {

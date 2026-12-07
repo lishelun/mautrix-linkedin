@@ -80,15 +80,61 @@ func NewChromeTransport() *http.Transport {
 	return tr
 }
 
+// NewChromeTransportWithProxy is NewChromeTransport with a fixed HTTP proxy.
+//
+// Why not just use the environment: a single process hosts multiple LinkedIn
+// accounts (Geeksend omni), each bound to its own egress IP. HTTPS_PROXY can
+// only hold one global value, so every account would share one exit IP and get
+// correlated. DialTLSContext bypasses http.Transport's proxy handling, hence the
+// CONNECT tunnel is established here with the explicit proxy URL.
+//
+// proxyURL may be nil, in which case this is identical to NewChromeTransport.
+func NewChromeTransportWithProxy(proxyURL *url.URL) *http.Transport {
+	tr := NewChromeTransport()
+	if proxyURL == nil {
+		return tr
+	}
+	tr.Proxy = http.ProxyURL(proxyURL)
+	tr.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		raw, err := dialOrViaProxy(ctx, addr, proxyURL)
+		if err != nil {
+			return nil, err
+		}
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil {
+			_ = raw.Close()
+			return nil, err
+		}
+		cfg := &utls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
+		uconn := utls.UClient(raw, cfg, utls.HelloChrome_Auto)
+		if err := uconn.HandshakeContext(ctx); err != nil {
+			_ = raw.Close()
+			return nil, err
+		}
+		return uconn, nil
+	}
+	return tr
+}
+
 // dialDirectOrViaProxy opens a TCP connection to addr, tunnelling through the
 // environment-configured HTTP proxy when one applies. DialTLSContext bypasses
 // http.Transport's own proxy handling, so the CONNECT handshake is done here.
 func dialDirectOrViaProxy(ctx context.Context, addr string) (net.Conn, error) {
+	return dialOrViaProxy(ctx, addr, nil)
+}
+
+// dialOrViaProxy connects to addr, through the given proxy when non-nil,
+// otherwise through the environment-configured one (if any).
+func dialOrViaProxy(ctx context.Context, addr string, explicit *url.URL) (net.Conn, error) {
 	dialer := &net.Dialer{Timeout: 20 * time.Second}
-	reqURL := &url.URL{Scheme: "https", Host: addr}
-	proxyURL, err := http.ProxyFromEnvironment(&http.Request{URL: reqURL})
-	if err != nil || proxyURL == nil {
-		return dialer.DialContext(ctx, "tcp", addr)
+	proxyURL := explicit
+	if proxyURL == nil {
+		reqURL := &url.URL{Scheme: "https", Host: addr}
+		var err error
+		proxyURL, err = http.ProxyFromEnvironment(&http.Request{URL: reqURL})
+		if err != nil || proxyURL == nil {
+			return dialer.DialContext(ctx, "tcp", addr)
+		}
 	}
 
 	conn, err := dialer.DialContext(ctx, "tcp", proxyURL.Host)

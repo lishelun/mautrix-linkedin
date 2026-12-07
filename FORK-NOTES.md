@@ -45,6 +45,23 @@ pkg/connector/content.go            provisioning 路由
 **上游已合并、本 fork 未保留**：`#143 单引号 rehydration`（上游版本更完整，含
 `unicode/utf16` 支持，rebase 时已丢弃本地副本）。
 
+## omni 接入增量（2026-12-07，纯新增，便于 rebase）
+
+Geeksend omni 网关需要「一个进程托管多个 LinkedIn 账号、每人独立出口 IP」，
+而 upstream 的 transport 只读环境变量代理。为此新增了两个 API，**不替换任何
+上游方法**（唯一的侵入是把 `dialDirectOrViaProxy` 的函数体抽成带参数的
+`dialOrViaProxy`，原函数签名与行为完全不变，降为一行包装）：
+
+| 位置 | 新增 | 用途 |
+|---|---|---|
+| `pkg/linkedingo/utls_transport.go` | `NewChromeTransportWithProxy(proxyURL *url.URL)` | 固定出口代理的 Chrome 指纹 transport（DialTLSContext 自己发 CONNECT，绕不过去） |
+| `pkg/linkedingo/client.go` | `Client.SetProxyURL(raw string) error` | 按账号切换出口 IP（多账号隔离） |
+| `pkg/linkedingo/client.go` | `Client.SetSelfURN(urn URN)` | cookie 登录是「先建 client 才能问我是谁」，拿到 /me 后回填 mailboxUrn 依赖的字段 |
+
+**合并策略**：三处都是新增，rebase 冲突面只有 `client.go` 的 import 块和文末
+方法插入点；`utls_transport.go` 是纯追加。上游若重构 transport，只需把
+`SetProxyURL` 的实现改成调用上游新的注入点即可。
+
 ## 同步上游
 
 ```bash
