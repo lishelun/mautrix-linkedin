@@ -77,6 +77,20 @@ type PasswordLoginClient struct {
 	baseURL string
 }
 
+// Cookies exposes the jar this login flow is using.
+//
+// Needed by browser-assisted checkpoints: when a challenge (reCAPTCHA / device
+// confirmation) can only be solved in a real browser, that browser must present
+// the **same session cookies** as the HTTP client — otherwise the checkpoint page
+// sees an unauthenticated visitor and bounces to /login. Purely additive: the
+// bridge's own flow never needs it.
+func (c *PasswordLoginClient) Cookies() *StringCookieJar {
+	if c == nil {
+		return nil
+	}
+	return c.jar
+}
+
 func NewPasswordLoginClient(client *http.Client) *PasswordLoginClient {
 	if client == nil {
 		client = &http.Client{Transport: http.DefaultTransport}
