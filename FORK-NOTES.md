@@ -6,16 +6,19 @@
 > 为什么不改 `README.md`：上游也在改它，每次 rebase 都会冲突。
 > 本文件是独立新增的，不会与上游产生交叉。
 
-## 上游
+## 远程
 
 | 项 | 值 |
 |---|---|
-| 仓库 | https://github.com/mautrix/linkedin |
+| 上游仓库 | https://github.com/mautrix/linkedin（只读） |
+| 上游远程名 | `upstream`（只 fetch，不 push） |
 | 跟踪分支 | `main` |
-| 远程名 | `origin`（**只读，无推送权限**） |
-| 本 fork 推送目标 | `xc` → `http://gitea.xc.mengdie.com/jkd/mautrix-linkedin.git` |
+| 本 fork 推送目标 | `origin` → `https://github.com/lishelun/mautrix-linkedin.git` |
+| 内网镜像（可选） | `xc` → `http://gitea.xc.mengdie.com/jkd/mautrix-linkedin.git` |
 
-## 本 fork 的改动（6 个提交）
+`branch.main.remote` 已指向 `origin`，`git push` 默认推 GitHub；内网镜像需显式 `git push xc main`。
+
+## 本 fork 的改动（7 个提交）
 
 | 提交 | 内容 | 是否改上游文件 |
 |---|---|---|
@@ -25,6 +28,7 @@
 | `018212b` | 图片/视频消息修复 | ✅ `messages.go`、`media.go`、`handlematrix.go` |
 | `c6e34ce` | `/in/<slug>` 解析为 member id | ✅ `invitations.go` + 新增 `profiles.go` |
 | `f6d0110` | 公司页解析（发消息标注未验证） | 新增 `companies.go` |
+| `65663b2` | 登录流程调试：reCAPTCHA 处理 + checkpoint 增强 | ✅ `login_password.go`、`login_checkpoint.go` + 新增 `recaptcha.go` |
 
 **新增文件**（不会冲突）：
 ```
@@ -44,8 +48,8 @@ pkg/connector/content.go            provisioning 路由
 ## 同步上游
 
 ```bash
-git fetch origin
-git rebase origin/main
+git fetch upstream
+git rebase upstream/main
 ```
 
 改动集中在上述文件，rebase 历史成功率较高（2026-12-03 一次 rebase 零冲突）。
