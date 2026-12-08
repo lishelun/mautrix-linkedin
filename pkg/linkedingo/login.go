@@ -27,6 +27,8 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -52,6 +54,9 @@ type PasswordLoginError struct {
 	Kind       PasswordLoginErrorKind
 	Stage      string
 	Status     int
+	// Dump 排障落盘文件路径（bootstrap / completion 阶段的原始响应）。
+	// 写进错误串里，日志一眼能看到去哪找原文，不用再猜「无头无尾」。
+	Dump       string
 	checkpoint *PasswordCheckpoint
 }
 
@@ -60,7 +65,11 @@ func (e *PasswordLoginError) Checkpoint() *PasswordCheckpoint {
 }
 
 func (e *PasswordLoginError) Error() string {
-	return fmt.Sprintf("LinkedIn password login: %s at %s (HTTP %d)", e.Kind, e.Stage, e.Status)
+	msg := fmt.Sprintf("LinkedIn password login: %s at %s (HTTP %d)", e.Kind, e.Stage, e.Status)
+	if e.Dump != "" {
+		msg += " dump=" + e.Dump
+	}
+	return msg
 }
 
 type PasswordLoginSession struct {
@@ -192,7 +201,14 @@ func (c *PasswordLoginClient) bootstrap(ctx context.Context) (*passwordLoginPage
 		}
 		page, err := parsePasswordLoginPage(data)
 		if err != nil {
-			return nil, nil, &PasswordLoginError{Kind: PasswordLoginUnsupported, Stage: "bootstrap", Status: resp.StatusCode}
+			// LinkedIn 改版会让这里的解析直接失效（2026-12-08 实测：
+			// bootstrap 与 completion 两级同时解析失败，说明是页面结构变了，
+			// 不是 IP/风控）。把原始响应落盘，才能离线比对到底改了什么。
+			p := dumpForDiagnosis("bootstrap", data)
+			zerolog.Ctx(ctx).Warn().
+				Str("dump", p).Int("bytes", len(data)).
+				Msg("bootstrap 页面解析失败，原始响应已落盘")
+			return nil, nil, &PasswordLoginError{Kind: PasswordLoginUnsupported, Stage: "bootstrap", Status: resp.StatusCode, Dump: p}
 		}
 		return page, resp.Header, nil
 	}
@@ -310,10 +326,48 @@ func (c *PasswordLoginClient) postAuthentication(ctx context.Context, requestID 
 		}
 		return c.postAuthentication(ctx, passwordChallengeRouteRequest, body, bootstrapHeaders, "challenge_route", refererPath)
 	}
-	return nil, &PasswordLoginError{Kind: PasswordLoginBadResponse, Stage: "completion", Status: resp.StatusCode}
+	// 走到这里说明：200、无 errors、但 completionAction 里既没有 checkpoint 路径，
+	// 也没有「/feed/ + li_at + JSESSIONID」的完整组合。
+	// 以前这里直接返回 bad_response，日志里看不出到底是「跳转路径不认识」还是
+	// 「路径对但 cookie 没拿到」—— 这两种的处理办法完全不同（前者要改解析，后者是风控）。
+	var dumpPath string
+	{
+		paths := make([]string, 0, len(result.Response.CompletionAction.Actions))
+		for _, a := range result.Response.CompletionAction.Actions {
+			paths = append(paths, a.Value.Content.URL.URLValue.URL)
+		}
+		dumpPath = dumpForDiagnosis("completion", data)
+		fmt.Fprintf(os.Stderr, "LI_DIAG completion_actions=%v has_li_at=%v has_jsessionid=%v\n",
+			paths, c.jar.GetCookie("li_at") != "", c.jar.GetCookie(LinkedInCookieJSESSIONID) != "")
+		zerolog.Ctx(ctx).Warn().
+			Strs("completion_actions", paths).
+			Bool("has_li_at", c.jar.GetCookie("li_at") != "").
+			Bool("has_jsessionid", c.jar.GetCookie(LinkedInCookieJSESSIONID) != "").
+			Int("actions", len(paths)).
+			Msg("Password login: 未识别的完成态（既非 checkpoint 也非 /feed/）")
+	}
+	return nil, &PasswordLoginError{Kind: PasswordLoginBadResponse, Stage: "completion", Status: resp.StatusCode, Dump: dumpPath}
 }
 
 func IsPasswordLoginError(err error, kind PasswordLoginErrorKind) bool {
 	var loginErr *PasswordLoginError
 	return errors.As(err, &loginErr) && loginErr.Kind == kind
+}
+
+// dumpForDiagnosis 把登录响应的原始内容落盘（仅排障用）。
+//
+// 为什么落文件而不是打日志：登录页/响应里含 csrfToken、chpToken 等一次性凭证，
+// 打日志会把它们写进长期日志系统；落 /tmp 只在排障期间存在，事后删除即可。
+// 返回文件路径，日志里只记路径与字节数。
+func dumpForDiagnosis(prefix string, data []byte) string {
+	name := fmt.Sprintf("li-%s-%d.bin", prefix, time.Now().Unix())
+	path := filepath.Join(os.TempDir(), name)
+	err := os.WriteFile(path, data, 0o600)
+	if err != nil {
+		path = ""
+	}
+	// 用 stderr 打一条纯文本标记：linkedingo 的 zerolog 在 omni 里没有初始化，
+	// zerolog 输出会被丢弃（2026-12-08 排查时踩到，等于没日志）。
+	fmt.Fprintf(os.Stderr, "LI_DIAG prefix=%s bytes=%d path=%s err=%v\n", prefix, len(data), path, err)
+	return path
 }
