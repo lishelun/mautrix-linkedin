@@ -348,6 +348,26 @@ func (c *PasswordLoginClient) postAuthentication(ctx context.Context, requestID 
 	// 也没有「/feed/ + li_at + JSESSIONID」的完整组合。
 	// 以前这里直接返回 bad_response，日志里看不出到底是「跳转路径不认识」还是
 	// 「路径对但 cookie 没拿到」—— 这两种的处理办法完全不同（前者要改解析，后者是风控）。
+	// SDUI 形式的 reCAPTCHA：不是 URL 跳转，而是「Navigate 到验证码屏幕」。
+	// 这里必须单独识别 —— 否则会落到下面的 bad_response，客户端只看到一句
+	// 「HTTP 200」而完全不知道其实是被要求过人机验证（2026-12-08 实测）。
+	var captchaScreen map[string]any
+	visitFlightRows(data, func(_ string, value any) {
+		if captchaScreen == nil {
+			captchaScreen = findCaptchaChallengeScreen(value, 0)
+		}
+	})
+	if captchaScreen != nil {
+		cp := &PasswordCheckpoint{
+			client:  c,
+			path:    "/login", // 2captcha 需要 pageURL；SDUI 屏幕没有独立 URL，用登录页
+			headers: c.headers.Clone(),
+			captcha: newCaptchaChallenge(captchaScreen),
+		}
+		fmt.Fprintf(os.Stderr, "LI_CAPTCHA detected stage=%s sitekey=%s\n", stage, cp.RecaptchaSitekey())
+		return nil, &PasswordLoginError{Kind: PasswordLoginChallenge, Stage: stage, Status: resp.StatusCode, checkpoint: cp}
+	}
+
 	var dumpPath string
 	{
 		paths := make([]string, 0, len(result.Response.CompletionAction.Actions))

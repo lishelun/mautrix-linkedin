@@ -53,6 +53,8 @@ type PasswordCheckpoint struct {
 	form    *passwordCheckpointForm
 	headers http.Header
 	app     *appChallenge
+	// captcha 非 nil：这次挑战是 SDUI 屏幕形式的 reCAPTCHA（见 login_captcha_challenge.go）
+	captcha *captchaChallenge
 }
 
 type passwordCheckpointForm struct {
@@ -68,6 +70,8 @@ type passwordCheckpointForm struct {
 func (c *PasswordCheckpoint) Kind() PasswordCheckpointKind {
 	if c.app != nil {
 		return PasswordCheckpointApp
+	} else if c.captcha != nil {
+		return PasswordCheckpointRecaptcha
 	} else if c.form == nil {
 		return ""
 	}
@@ -78,6 +82,9 @@ func (c *PasswordCheckpoint) Kind() PasswordCheckpointKind {
 // empty when LinkedIn injects the key client-side, in which case callers fall
 // back to the built-in default.
 func (c *PasswordCheckpoint) RecaptchaSitekey() string {
+	if c.captcha != nil {
+		return c.captcha.siteKey
+	}
 	if c.form == nil {
 		return ""
 	}
@@ -234,6 +241,10 @@ func validCheckpointCode(code string) bool {
 // checkpoint's hidden fields (displayTime, challengeData, ...) are preserved so
 // the server sees the same challenge it issued.
 func (c *PasswordCheckpoint) SolveRecaptcha(ctx context.Context, token string) (*PasswordLoginSession, error) {
+	// SDUI 屏幕形式的 reCAPTCHA：走另一条提交路径（拉 screen → 找动作 → 提交 token）
+	if c.captcha != nil {
+		return c.SolveCaptcha(ctx, token)
+	}
 	if c.form == nil || c.Kind() != PasswordCheckpointRecaptcha {
 		return nil, &PasswordLoginError{Kind: PasswordLoginBadResponse, Stage: "recaptcha"}
 	}
