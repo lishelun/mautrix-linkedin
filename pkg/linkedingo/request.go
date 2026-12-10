@@ -242,6 +242,7 @@ func (a *authedRequest) WithXLIHeaders() *authedRequest {
 		return nil
 	}
 	return a.
+		WithHeader("Accept", "application/vnd.linkedin.normalized+json+2.1").
 		WithHeader("Referer", linkedInMessagingBaseURL+"/").
 		WithHeader("X-LI-Page-Instance", a.client.pageInstance).
 		WithHeader("X-LI-Track", a.client.xLITrack).

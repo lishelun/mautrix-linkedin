@@ -46,7 +46,13 @@ type UserProfile struct {
 
 func (c *Client) GetCurrentUserProfile(ctx context.Context) (*UserProfile, error) {
 	var profile UserProfile
-	_, err := c.newAuthedRequest(http.MethodGet, linkedInVoyagerCommonMeURL).WithCSRF().Do(ctx, &profile)
+	// 必须带完整 XLI 头 + Accept：只带 csrf 的话 LinkedIn 会判定异常，
+	// 直接回 Set-Cookie: li_at=delete me 把会话作废（2026-12-10 实测，
+	// LI_REQ 快照里这条请求只有 6 个头）。
+	_, err := c.newAuthedRequest(http.MethodGet, linkedInVoyagerCommonMeURL).
+		WithCSRF().
+		WithXLIHeaders().
+		Do(ctx, &profile)
 	if err != nil {
 		return nil, err
 	}

@@ -33,8 +33,8 @@ import (
 )
 
 const BrowserName = "Chrome"
-const ChromeVersion = "157"
-const ChromeFullVersion = "157.0.8103.80"
+const ChromeVersion = "131"
+const ChromeFullVersion = "131.0.6778.33"
 const UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + ChromeFullVersion + " Safari/537.36"
 const SecCHUserAgent = `"Chromium";v="` + ChromeVersion + `", "Google Chrome";v="` + ChromeVersion + `", "Not-A.Brand";v="99"`
 // 与服务器端登录用的浏览器保持一致（Windows + Chrome），
