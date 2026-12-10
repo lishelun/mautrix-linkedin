@@ -86,6 +86,14 @@ type PasswordLoginClient struct {
 	baseURL string
 
 	appChallengeCompletion map[string]any
+	// authBody 上一次 login.authenticate 的请求体。
+	// SDUI 验证码的兜底路子要靠它：浏览器里用户过完 captcha 后，页面就是把
+	// 同一个 authenticate 请求再发一次、payload 里多一个 captchaUserResponseToken。
+	authBody []byte
+	// bootstrapHeaders 登录页响应头（含 X-Li-Application-Version 等）。
+	// rscHeaders() 全靠它拼认证头；兜底重发 authenticate 时没有它就会
+	// 直接返回 nil → unsupported_bootstrap at bootstrap_headers（实测）。
+	bootstrapHeaders http.Header
 }
 
 // Cookies exposes the jar this login flow is using.
@@ -241,6 +249,10 @@ func (c *PasswordLoginClient) Login(ctx context.Context, identifier, password st
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to prepare password submit request")
 		return nil, &PasswordLoginError{Kind: PasswordLoginUnsupported, Stage: "request"}
 	}
+	// 必须存**副本**：postAuthentication 里 defer clear(body) 会把原数组擦掉，
+	// 存引用的话兜底路径拿到的是一串 \x00（实测表现为 unsupported_bootstrap）。
+	c.authBody = append([]byte(nil), body...)
+	c.bootstrapHeaders = bootstrapHeaders.Clone()
 	return c.postAuthentication(ctx, passwordAuthenticationRequest, body, bootstrapHeaders, "authenticate", "/login")
 }
 

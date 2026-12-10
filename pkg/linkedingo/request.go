@@ -239,6 +239,7 @@ func (a *authedRequest) WithXLIHeaders() *authedRequest {
 		WithHeader("Referer", linkedInMessagingBaseURL+"/").
 		WithHeader("X-LI-Page-Instance", a.client.pageInstance).
 		WithHeader("X-LI-Track", a.client.xLITrack).
+		WithHeader("X-Li-Lang", "en_US").
 		WithHeader("X-RestLI-Protocol-Version", "2.0.0")
 }
 

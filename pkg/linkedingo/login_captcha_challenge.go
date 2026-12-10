@@ -129,9 +129,28 @@ func (c *PasswordCheckpoint) openCaptchaChallenge(ctx context.Context) error {
 	path := "/flagship-web/rsc-action/actions/navigation?screenId=" + captchaChallengeScreen + "&sduiid=" + captchaChallengeScreen
 	data, resp, err := c.client.request(ctx, "captcha_challenge", http.MethodPost, path, body, headers)
 	if err != nil {
+		// request() 对 5xx 会直接返回 error（kind=unavailable），响应体仍在 data 里。
+		// 不打印就只能看到"500"，无从判断是 pageKey、sduiid 还是 body 结构问题。
+		status := 0
+		if resp != nil {
+			status = resp.StatusCode
+		}
+		head := data
+		if len(head) > 400 {
+			head = head[:400]
+		}
+		fmt.Fprintf(os.Stderr, "LI_CAPTCHA nav_err status=%d err=%v body=%.400s\n", status, err, string(head))
 		return err
 	}
 	if resp.StatusCode != http.StatusOK {
+		// 500 说明请求形态不对（不是 token 问题）。把响应体与关键头打出来，
+		// 否则只知道"500"，无从判断是 pageKey、sduiid 还是 body 结构的问题。
+		head := data
+		if len(head) > 400 {
+			head = head[:400]
+		}
+		fmt.Fprintf(os.Stderr, "LI_CAPTCHA nav_failed status=%d pagekey=%s body=%.400s\n",
+			resp.StatusCode, captchaChallengePageKey, string(head))
 		return &PasswordLoginError{Kind: PasswordLoginBadResponse, Stage: "captcha_challenge", Status: resp.StatusCode}
 	}
 
@@ -185,7 +204,12 @@ func (c *PasswordCheckpoint) SolveCaptcha(ctx context.Context, token string) (*P
 	}
 	if c.captcha.submit == nil {
 		if err := c.openCaptchaChallenge(ctx); err != nil {
-			return nil, err
+			// 打开屏幕被拒（LinkedIn 对这个 rsc 端点返回空 HTML + 500）时，
+			// 退回**浏览器里的真实做法**：把上一次 login.authenticate 原样再发一次，
+			// payload 里多带一个 captchaUserResponseToken。
+			// 这条路径不依赖任何"提交动作"，只要 token 有效就应当放行。
+			fmt.Fprintf(os.Stderr, "LI_CAPTCHA nav_rejected -> retry authenticate with token\n")
+			return c.retryAuthenticateWithCaptcha(ctx, token)
 		}
 	}
 	action := maps.Clone(c.captcha.submit)
@@ -253,6 +277,69 @@ func findCaptchaChallengeScreen(value any, depth int) map[string]any {
 			if s := findCaptchaChallengeScreen(child, depth+1); s != nil {
 				return s
 			}
+		}
+	}
+	return nil
+}
+
+// retryAuthenticateWithCaptcha 用「重发 authenticate + token」的方式提交验证码。
+//
+// 依据：浏览器里过完 captcha 后，页面并不会调用什么新接口，
+// 而是把同一个 login.authenticate 再提交一次（payload 多一个 captchaUserResponseToken）。
+func (c *PasswordCheckpoint) retryAuthenticateWithCaptcha(ctx context.Context, token string) (*PasswordLoginSession, error) {
+	raw := c.client.authBody
+	if len(raw) == 0 {
+		return nil, &PasswordLoginError{Kind: PasswordLoginUnsupported, Stage: "captcha_retry"}
+	}
+	var body map[string]any
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return nil, &PasswordLoginError{Kind: PasswordLoginUnsupported, Stage: "captcha_retry"}
+	}
+	payload := findPayloadMap(body, 0)
+	if payload == nil {
+		return nil, &PasswordLoginError{Kind: PasswordLoginUnsupported, Stage: "captcha_retry"}
+	}
+	payload["captchaUserResponseToken"] = token
+	out, err := json.Marshal(body)
+	if err != nil {
+		return nil, &PasswordLoginError{Kind: PasswordLoginUnsupported, Stage: "captcha_retry"}
+	}
+	// 用 postAuthentication 而不是裸 request：
+	// 它会带上 Csrf-Token / Origin / Referer 等一整套认证头（App 确认那条路也是它），
+	// 裸 request 少了这些会直接拿不到响应（实测 HTTP 0）。
+	// 必须用登录时的 bootstrap 头（含 X-Li-Application-Version），
+	// 用默认浏览器头会让 rscHeaders 返回 nil → unsupported_bootstrap at bootstrap_headers。
+	baseHeaders := c.client.bootstrapHeaders
+	if baseHeaders == nil {
+		baseHeaders = c.headers
+	}
+	session, perr := c.client.postAuthentication(ctx, passwordAuthenticationRequest, out, baseHeaders, "captcha_retry", "/login")
+	if perr != nil {
+		fmt.Fprintf(os.Stderr, "LI_CAPTCHA retry_err err=%v\n", perr)
+		return nil, perr
+	}
+	fmt.Fprintf(os.Stderr, "LI_CAPTCHA retry_ok has_li_at=%v\n", session.Cookies.GetCookie("li_at") != "")
+	return session, nil
+}
+
+// findPayloadMap 找到请求体里最深一层的 payload 对象（token 要放这里）。
+func findPayloadMap(value any, depth int) map[string]any {
+	if depth > 20 {
+		return nil
+	}
+	m, ok := value.(map[string]any)
+	if !ok {
+		return nil
+	}
+	if p, ok := m["payload"].(map[string]any); ok {
+		if deeper := findPayloadMap(p, depth+1); deeper != nil {
+			return deeper
+		}
+		return p
+	}
+	for _, child := range m {
+		if found := findPayloadMap(child, depth+1); found != nil {
+			return found
 		}
 	}
 	return nil

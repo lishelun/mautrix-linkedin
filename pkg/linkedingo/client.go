@@ -35,9 +35,11 @@ import (
 const BrowserName = "Chrome"
 const ChromeVersion = "157"
 const ChromeFullVersion = "157.0.8103.80"
-const UserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + ChromeFullVersion + " Safari/537.36"
+const UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + ChromeFullVersion + " Safari/537.36"
 const SecCHUserAgent = `"Chromium";v="` + ChromeVersion + `", "Google Chrome";v="` + ChromeVersion + `", "Not-A.Brand";v="99"`
-const OSName = "macOS"
+// 与服务器端登录用的浏览器保持一致（Windows + Chrome），
+// 否则 sec-ch-ua-platform / UA 与登录时的指纹不同，Voyager 直接 401。
+const OSName = "Windows"
 const SecCHPlatform = `"` + OSName + `"`
 const SecCHMobile = "?0"
 const SecCHPrefersColorScheme = "light"
@@ -46,7 +48,7 @@ const SecCHPrefersColorScheme = "light"
 // feature flags, so keep it aligned with the web client build captured from a
 // real browser (1.13.48772 at the time of writing).
 const ServiceVersion = "1.13.48772"
-const defaultXLiTrack = `{"clientVersion":"` + ServiceVersion + `","mpVersion":"` + ServiceVersion + `","osName":"web","deviceFormFactor":"DESKTOP","mpName":"voyager-web","displayDensity":2,"displayWidth":2880,"displayHeight":1800}`
+const defaultXLiTrack = `{"clientVersion":"` + ServiceVersion + `","mpVersion":"` + ServiceVersion + `","osName":"web","deviceFormFactor":"DESKTOP","mpName":"voyager-web","displayDensity":1,"displayWidth":1920,"displayHeight":1080}`
 
 var defaultBrowserHeaders = http.Header{
 	"User-Agent":                  {UserAgent},
