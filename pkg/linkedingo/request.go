@@ -25,8 +25,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -37,6 +41,8 @@ import (
 func (c *Client) getCSRFToken() string {
 	return c.jar.GetCookie(LinkedInCookieJSESSIONID)
 }
+
+var headerProbeOnce sync.Once
 
 type authedRequest struct {
 	parseErr error
@@ -383,6 +389,29 @@ func (a *authedRequest) doRawRetry(ctx context.Context) (*http.Response, error) 
 		return nil, fmt.Errorf("failed to prepare request: %w", err)
 	}
 	req.Header = a.header
+
+	// 排障：打印**第一次** Voyager 请求实际发出的头（Cookie 脱敏）。
+	// 2026-12-10：同一批 cookie 用 curl / 本地 Go 都 200，服务器进程却 401，
+	// 只有把头逐项对照才能找出差异（UA、sec-ch-*、x-li-*、csrf 等）。
+	headerProbeOnce.Do(func() {
+		names := make([]string, 0, len(req.Header))
+		for k := range req.Header {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		vals := make([]string, 0, len(names))
+		for _, k := range names {
+			v := req.Header.Get(k)
+			if strings.EqualFold(k, "cookie") && len(v) > 12 {
+				v = v[:12] + "…(len=" + strconv.Itoa(len(v)) + ")"
+			}
+			vals = append(vals, k+"="+v)
+		}
+		fmt.Fprintf(os.Stderr, "LI_REQ %s %s jar_li_at=%d jar_jsid=%d headers=[%s]\n",
+			a.method, a.url.Path,
+			len(a.client.jar.GetCookie("li_at")), len(a.client.jar.GetCookie(LinkedInCookieJSESSIONID)),
+			strings.Join(vals, " | "))
+	})
 
 	resp, err := a.client.http.Do(req)
 	if err != nil {
