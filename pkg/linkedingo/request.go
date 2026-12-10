@@ -27,6 +27,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -415,6 +416,14 @@ func (a *authedRequest) doRawRetry(ctx context.Context) (*http.Response, error) 
 	})
 
 	resp, err := a.client.http.Do(req)
+	if err == nil && resp != nil && resp.StatusCode >= 400 {
+		// 排障（2026-12-10）：401 到底是 csrf、会话过期还是 challenge，
+		// 只能看响应体。这里读出前 8KB 记日志，再把 body 还原给调用方。
+		peek, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
+		_ = resp.Body.Close()
+		resp.Body = io.NopCloser(bytes.NewReader(peek))
+		dumpRequestContext(req, a.client, resp, peek)
+	}
 	if err != nil {
 		err = fmt.Errorf("failed to send request: %w", err)
 		if errors.Is(err, ErrTokenInvalidated) {
@@ -472,4 +481,57 @@ func queriesToString(queries map[string]string) string {
 	}
 	queryStr.WriteString(")")
 	return queryStr.String()
+}
+
+// dumpRequestContext 打印一次失败请求的完整上下文。
+//
+// 目的：不再靠猜。包含
+//   - 调用链（谁触发的这次请求）
+//   - 方法与 URL、状态码
+//   - 全部请求头（Cookie 只打「名=长度」，避免把会话凭证写进日志）
+//   - jar 里的 cookie 名与长度（确认真正带上了哪些）
+//   - 响应体前 600 字节（LinkedIn 的 serviceErrorCode / status 就在这里）
+func dumpRequestContext(req *http.Request, cli *Client, resp *http.Response, body []byte) {
+	var pcs [12]uintptr
+	n := runtime.Callers(3, pcs[:])
+	frames := runtime.CallersFrames(pcs[:n])
+	chain := make([]string, 0, 4)
+	for {
+		f, more := frames.Next()
+		if !strings.Contains(f.Function, "runtime.") && !strings.Contains(f.Function, "dumpRequestContext") {
+			short := f.Function
+			if i := strings.LastIndex(short, "/"); i >= 0 {
+				short = short[i+1:]
+			}
+			chain = append(chain, fmt.Sprintf("%s@%d", short, f.Line))
+			if len(chain) >= 4 {
+				break
+			}
+		}
+		if !more {
+			break
+		}
+	}
+	cookieDetail := ""
+	if ck := req.Header.Get("Cookie"); ck != "" {
+		parts := strings.Split(ck, "; ")
+		names := make([]string, 0, len(parts))
+		for _, p := range parts {
+			if i := strings.IndexByte(p, '='); i > 0 {
+				names = append(names, fmt.Sprintf("%s(%d)", p[:i], len(p)-i-1))
+			}
+		}
+		cookieDetail = strings.Join(names, ",")
+	} else {
+		cookieDetail = "<无 Cookie 头>"
+	}
+	head := body
+	if len(head) > 600 {
+		head = head[:600]
+	}
+	fmt.Fprintf(os.Stderr, "LI_CTX method=%s url=%s status=%d chain=[%s] cookie=%s li_at_len=%d jsid_len=%d body=%.600s\n",
+		req.Method, req.URL.Path, resp.StatusCode, strings.Join(chain, " <- "),
+		cookieDetail,
+		len(cli.jar.GetCookie("li_at")), len(cli.jar.GetCookie(LinkedInCookieJSESSIONID)),
+		string(head))
 }
