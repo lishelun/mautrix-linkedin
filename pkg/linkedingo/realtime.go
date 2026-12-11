@@ -127,12 +127,17 @@ func (c *Client) runHeartbeatsLoop(ctx context.Context, stopStream context.Cance
 
 		resp, err := c.newAuthedRequest(http.MethodPost, linkedInRealtimeHeartbeatURL).
 			WithQueryParam("action", "sendHeartbeat").
-			WithHeader("accept", "*/*").
+			// 注意：Accept 必须写在 WithXLIHeaders() **之后**。
+			// WithXLIHeaders 会统一设成 normalized+json，而实时/心跳接口只认
+			// [application/json, application/x-pson, application/x-protobuf…]，
+			// 被覆盖就会回 406「None of the types in the 'Accept' header are supported」
+			// （2026-12-11 实测）。
 			WithContentType(contentTypePlaintextUTF8).
 			WithCSRF().
 			WithHeader("origin", "https://www.linkedin.com").
 			WithHeader("Priority", "u=1, i").
 			WithXLIHeaders().
+			WithHeader("accept", "application/json").
 			WithJSONPayload(map[string]any{
 				"isFirstHeartbeat":  isFirst,
 				"isLastHeartbeat":   false,
