@@ -431,7 +431,7 @@ func (a *authedRequest) doRawRetry(ctx context.Context) (*http.Response, error) 
 	})
 
 	resp, err := a.client.http.Do(req)
-	if err == nil && resp != nil && resp.StatusCode >= 400 {
+	if err == nil && resp != nil && resp.StatusCode >= 300 {
 		// 排障（2026-12-10）：401 到底是 csrf、会话过期还是 challenge，
 		// 只能看响应体。这里读出前 8KB 记日志，再把 body 还原给调用方。
 		peek, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
@@ -543,6 +543,13 @@ func dumpRequestContext(req *http.Request, cli *Client, resp *http.Response, bod
 	head := body
 	if len(head) > 600 {
 		head = head[:600]
+	}
+	loc := resp.Header.Get("Location")
+	if loc != "" {
+		head = append([]byte("location="+loc+" | "), head...)
+		if len(head) > 600 {
+			head = head[:600]
+		}
 	}
 	fmt.Fprintf(os.Stderr, "LI_CTX method=%s url=%s status=%d chain=[%s] cookie=%s li_at_len=%d jsid_len=%d body=%.600s\n",
 		req.Method, req.URL.Path, resp.StatusCode, strings.Join(chain, " <- "),
