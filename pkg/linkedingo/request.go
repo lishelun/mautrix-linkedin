@@ -124,6 +124,21 @@ func (c *Client) checkHTTPRedirect(req *http.Request, via []*http.Request) error
 	respCookies := req.Response.Cookies()
 	for _, cookie := range respCookies {
 		if cookie.Name == "li_at" && (cookie.Expires.Unix() == 0 || cookie.Value == "delete me") {
+			// 排障：把「被删 cookie 的那一刻」完整打出来 —— 状态码、跳转目标、
+			// 本次请求带了哪些 cookie。只有这些能判断 LinkedIn 是判「未登录」
+			// 还是判「指纹/头不对」。
+			loc := req.Response.Header.Get("Location")
+			ck := req.Header.Get("Cookie")
+			names := make([]string, 0, 8)
+			for _, part := range strings.Split(ck, "; ") {
+				if i := strings.IndexByte(part, '='); i > 0 {
+					names = append(names, fmt.Sprintf("%s(%d)", part[:i], len(part)-i-1))
+				}
+			}
+			fmt.Fprintf(os.Stderr, "LI_DEL status=%d url=%s location=%s ua=%q csrf=%q cookie=%s\n",
+				req.Response.StatusCode, req.URL.Path, loc,
+				req.Header.Get("User-Agent"), req.Header.Get("csrf-token"),
+				strings.Join(names, ","))
 			return fmt.Errorf("%w: %s cookie was deleted", ErrTokenInvalidated, cookie.Name)
 		}
 	}
